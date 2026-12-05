@@ -60,26 +60,18 @@ def _daemon_checks(result: dict) -> list[dict]:
             }
         )
     daemon = result.get("daemon") or {}
-    if daemon.get("drift"):
+    if daemon.get("running"):
         checks.append(
             {
-                "name": "reload",
-                "status": "fail",
-                "evidence": "файлы sshd новее процесса демона: загруженная конфигурация может отличаться от диска",
-            }
-        )
-    elif daemon.get("running"):
-        checks.append(
-            {
-                "name": "reload",
+                "name": "daemon",
                 "status": "pass",
-                "evidence": f"sshd запущен (pid {daemon.get('pid')}) и не старше файлов конфигурации",
+                "evidence": f"sshd запущен (pid {daemon.get('pid')})",
             }
         )
     else:
         checks.append(
             {
-                "name": "reload",
+                "name": "daemon",
                 "status": "warn",
                 "evidence": "sshd не запущен, оценена конфигурация, которую демон прочитает при старте",
             }

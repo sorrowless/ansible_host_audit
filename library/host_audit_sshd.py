@@ -261,29 +261,17 @@ def _sshd_pids() -> list[int]:
     return pids
 
 
-def _daemon_state(files_read: list[str]) -> dict:
+def _daemon_state(_files_read: list[str] | None = None) -> dict:
+    """Return whether an sshd process is visible.
+
+    Do not compare config mtimes with /proc/<pid> timestamps. OpenSSH reload
+    (SIGHUP) re-reads the files in the same process, so process age stays older
+    than the files after a normal reload and that comparison is a false fail.
+    """
     pids = _sshd_pids()
     if not pids:
-        return {"running": False, "drift": False, "pid": 0}
-    starts = []
-    for pid in pids:
-        try:
-            starts.append((os.stat(f"/proc/{pid}").st_mtime, pid))
-        except OSError:
-            continue
-    if not starts:
-        return {"running": False, "drift": False, "pid": 0}
-    start, pid = min(starts)
-    mtimes = []
-    for path in files_read:
-        try:
-            mtimes.append(os.path.getmtime(path))
-        except OSError:
-            continue
-    newest = max(mtimes) if mtimes else 0
-    # One second of slack covers timestamp resolution on the config write.
-    drift = bool(newest and start + 1 < newest)
-    return {"running": True, "drift": drift, "pid": pid}
+        return {"running": False, "pid": 0}
+    return {"running": True, "pid": min(pids)}
 
 
 def _run_sshd_t(module, path: str, binary: str) -> tuple[int, str, str]:
@@ -313,7 +301,7 @@ def inspect_sshd(module, path: str, binary: str) -> dict:
             "sshd_t": {},
             "sshd_t_rc": 127,
             "sshd_t_stderr": "",
-            "daemon": {"running": False, "drift": False, "pid": 0},
+            "daemon": {"running": False, "pid": 0},
             "error": f"нет файла {path}",
         }
         return empty
@@ -322,7 +310,7 @@ def inspect_sshd(module, path: str, binary: str) -> dict:
     parsed["sshd_t"] = parse_sshd_t(out) if rc == 0 else {}
     parsed["sshd_t_rc"] = rc
     parsed["sshd_t_stderr"] = (err or "")[:500]
-    parsed["daemon"] = _daemon_state(parsed["files_read"])
+    parsed["daemon"] = _daemon_state()
     parsed["error"] = ""
     return parsed
 
@@ -358,7 +346,7 @@ module: host_audit_sshd
 short_description: Read the effective sshd configuration
 description:
   - Parses sshd_config together with Include files.
-  - Runs sshd -T and reports whether the running daemon is older than the files.
+  - Runs sshd -T and reports whether an sshd process is running.
   - Does not modify the host.
 options:
   path:
@@ -398,7 +386,7 @@ sshd_t:
   type: dict
   returned: when sshd -T succeeds
 daemon:
-  description: Whether sshd is running and whether config files are newer than the process.
+  description: Whether an sshd process is running and its lowest visible pid.
   type: dict
   returned: always
 """

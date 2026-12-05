@@ -130,7 +130,7 @@ Match User admin
                 "sshd_t": SSH.parse_sshd_t("passwordauthentication yes\npermitrootlogin yes\n"),
                 "sshd_t_rc": 0,
                 "sshd_t_stderr": "",
-                "daemon": {"running": True, "drift": False, "pid": 10},
+                "daemon": {"running": True, "pid": 10},
                 "error": "",
             }
         )
@@ -138,6 +138,25 @@ Match User admin
         failed = [item for item in checks if item["status"] == "fail"]
         self.assertTrue(any("00-insecure.conf" in item["evidence"] for item in failed))
         self.assertTrue(any("PasswordAuthentication yes" in item["evidence"] for item in failed))
+
+    def test_config_newer_than_process_is_not_a_fail(self):
+        # Reload keeps the same pid; comparing file mtime with process age was a false fail.
+        result = {
+            "globals": {"passwordauthentication": "no"},
+            "sources": {"passwordauthentication": "/etc/ssh/sshd_config.d/00-hardening.conf"},
+            "sshd_t": {"passwordauthentication": ["no"]},
+            "sshd_t_rc": 0,
+            "sshd_t_stderr": "",
+            "risks": [],
+            "warnings": [],
+            "daemon": {"running": True, "drift": True, "pid": 42},
+            "error": "",
+        }
+        checks = SSH_FILTERS.host_audit_ssh_password_checks(result)
+        by_name = {item["name"]: item for item in checks}
+        self.assertNotIn("reload", by_name)
+        self.assertEqual(by_name["daemon"]["status"], "pass")
+        self.assertTrue(all(item["status"] != "fail" for item in checks), checks)
 
     def test_wildcard_allowusers_is_not_a_restriction(self):
         result = {
@@ -147,7 +166,7 @@ Match User admin
             "sshd_t_rc": 0,
             "risks": [],
             "warnings": [],
-            "daemon": {"running": True, "drift": False, "pid": 1},
+            "daemon": {"running": True, "pid": 1},
             "error": "",
         }
         checks = SSH_FILTERS.host_audit_ssh_access_checks(result)
