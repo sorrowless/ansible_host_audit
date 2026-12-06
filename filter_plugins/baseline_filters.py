@@ -186,11 +186,45 @@ def _uncommented(text: str, pattern: str) -> bool:
     return False
 
 
+def _pam_module_options(pam_text: str, module_name: str) -> dict[str, str]:
+    """Collect key=value options from uncommented PAM lines for a module.
+
+    pam_pwquality reads /etc/security/pwquality.conf, then options on the PAM
+    line override the file. Many Debian/Ubuntu profiles set minlen only there.
+    """
+    options: dict[str, str] = {}
+    needle = module_name.lower()
+    for raw in (pam_text or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        tokens = line.split()
+        lower = [token.lower() for token in tokens]
+        if needle not in lower:
+            continue
+        start = lower.index(needle) + 1
+        for token in tokens[start:]:
+            if "=" not in token:
+                continue
+            key, value = token.split("=", 1)
+            key = key.strip().lower()
+            value = value.strip().strip('"').strip("'")
+            if key:
+                options[key] = value
+    return options
+
+
+def effective_pwquality(conf_text: str, pam_text: str) -> dict[str, str]:
+    """Merge pwquality.conf with pam_pwquality.so options. PAM wins on conflicts."""
+    merged = parse_kv(conf_text or "", upper=False)
+    merged.update(_pam_module_options(pam_text or "", "pam_pwquality.so"))
+    return merged
+
+
 def host_audit_password_checks(files, policy, empty_users):
     files = files or {}
     policy = policy or {}
     login = parse_kv(files.get("/etc/login.defs", ""), upper=True)
-    pwquality = parse_kv(files.get("/etc/security/pwquality.conf", ""), upper=False)
     faillock = parse_kv(files.get("/etc/security/faillock.conf", ""), upper=False)
     useradd = parse_kv(files.get("/etc/default/useradd", ""), upper=True)
     pam = "\n".join(
@@ -202,6 +236,7 @@ def host_audit_password_checks(files, policy, empty_users):
             "/etc/pam.d/password-auth",
         )
     )
+    pwquality = effective_pwquality(files.get("/etc/security/pwquality.conf", ""), pam)
     checks = []
 
     def _limit(name, actual, ok, detail):
@@ -250,13 +285,24 @@ def host_audit_password_checks(files, policy, empty_users):
         f"pwquality minlen={pwquality.get('minlen', 'нет')}, нужно не меньше {policy.get('minlen', 14)}",
     )
     minclass = _as_int(pwquality.get("minclass"))
-    credits_ok = all(_as_int(pwquality.get(name)) is not None and _as_int(pwquality.get(name)) <= -1 for name in ("dcredit", "ucredit", "lcredit", "ocredit"))
+    credits_ok = all(
+        _as_int(pwquality.get(name)) is not None and _as_int(pwquality.get(name)) <= -1
+        for name in ("dcredit", "ucredit", "lcredit", "ocredit")
+    )
     class_ok = minclass is not None and minclass >= int(policy.get("minclass", 4))
+    if class_ok or credits_ok:
+        complexity_evidence = (
+            f"minclass={pwquality.get('minclass')}"
+            if class_ok
+            else "dcredit/ucredit/lcredit/ocredit <= -1"
+        )
+    else:
+        complexity_evidence = "pwquality не требует достаточного разнообразия символов"
     _limit(
         "complexity",
         minclass,
         class_ok or credits_ok,
-        "pwquality требует 4 класса или все credit <= -1" if (class_ok or credits_ok) else "pwquality не требует достаточного разнообразия символов",
+        complexity_evidence,
     )
     _limit(
         "pam_pwquality",

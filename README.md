@@ -17,7 +17,7 @@
 | SSH-05 | В эффективной конфигурации есть `AllowUsers` или `AllowGroups` |
 | SSH-06 | Работает fail2ban (jail `sshd`), sshguard или crowdsec с bouncer |
 | SSH-07 | На управляющем контуре SSH требует ключ и второй фактор |
-| SUD-01 | Нет `NOPASSWD: ALL` и нет выдачи всех команд кому-либо, кроме root |
+| SUD-01 | Нет `NOPASSWD: ALL`; полный `ALL` с паролем для админ-группы допустим |
 | HRN-01 | Параметры ядра из `host_audit_sysctl` |
 | HRN-02 | Права на `passwd`, `shadow`, `sshd_config`, drop-in и cron |
 | HRN-03 | Политика паролей локальных учёток: `login.defs`, pwquality, история, faillock |

@@ -59,6 +59,30 @@
   changed_when: false
   failed_when: false
 
+- name: Проверить, включены ли сервисы persistence firewall
+  ansible.builtin.command:
+    argv: [systemctl, is-enabled, "{{ item }}"]
+  loop:
+    - ufw.service
+    - firewalld.service
+    - nftables.service
+    - netfilter-persistent.service
+    - iptables-persistent.service
+    - iptables.service
+  register: host_audit_fw_persist
+  changed_when: false
+  failed_when: false
+
+- name: Запомнить is-enabled для persistence firewall
+  ansible.builtin.set_fact:
+    host_audit_fw_persist_enabled: >-
+      {{
+        host_audit_fw_persist_enabled | default({})
+        | combine({item.item: (item.stdout | default('')) | trim})
+      }}
+  loop: "{{ host_audit_fw_persist.results | default([]) }}"
+  when: item.item is defined
+
 - name: Зафиксировать FW-01
   ansible.builtin.set_fact:
     host_audit_controls: "{{ host_audit_controls + [host_audit_one] }}"
@@ -80,8 +104,12 @@
       firewalld_services: "{{ (host_audit_firewalld_services.stdout | default('')).split() }}"
       nft_text: "{{ host_audit_nft.stdout | default('') }}"
       iptables_text: "{{ host_audit_iptables.stdout | default('') }}"
+      persistence_enabled: "{{ host_audit_fw_persist_enabled | default({}) }}"
     title: "Firewall запрещает вход по умолчанию"
     requirement: Включён ufw, firewalld, nftables или iptables. Несовпавший вход отбрасывается, открыты только разрешённые порты.
     remediation: >-
-      Включите default-deny (ufw default deny incoming, зона firewalld не ACCEPT
-      или chain input с policy drop) и оставьте только порты из host_audit_allowed_tcp_ports.
+      Включите default-deny (ufw default deny incoming, firewalld target не ACCEPT,
+      iptables -P INPUT DROP или nft policy drop). В allowlist должны быть все
+      открытые destination-порты, даже с ограничением по source. Не оставляйте
+      ACCEPT без dport, кроме lo / established / icmp. Для iptables:
+      systemctl enable --now netfilter-persistent (пакет iptables-persistent).

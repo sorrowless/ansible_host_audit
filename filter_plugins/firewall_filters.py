@@ -44,9 +44,22 @@ def _unit(services: dict, name: str) -> dict:
     return {}
 
 
-def _enabled(services: dict, name: str) -> bool:
+_ENABLED_WORDS = frozenset({"enabled", "enabled-runtime", "static", "indirect", "alias"})
+
+
+def _enabled(services: dict, name: str, explicit: dict | None = None) -> bool:
+    """Whether a unit is configured to start on boot.
+
+    Prefer ``systemctl is-enabled`` (``explicit``): ansible service_facts often
+    miss oneshots like netfilter-persistent (active/exited) or reports them as
+    not enabled even when ``is-enabled`` is ``enabled``/``static``.
+    """
+    for key in (name, f"{name}.service"):
+        word = str((explicit or {}).get(key) or "").strip().lower()
+        if word in _ENABLED_WORDS:
+            return True
     status = str(_unit(services, name).get("status", "")).lower()
-    return status in {"enabled", "enabled-runtime"}
+    return status in _ENABLED_WORDS
 
 
 def _chain_bodies(text: str) -> list[str]:
@@ -113,6 +126,22 @@ def parse_ufw(text: str) -> dict:
     }
 
 
+def _iptables_benign_accept(line: str) -> bool:
+    lowered = line.lower()
+    if "-i lo" in lowered:
+        return True
+    if "-p icmp" in lowered or "--icmp-type" in lowered:
+        return True
+    if "--ctstate" in lowered or "-m conntrack" in lowered:
+        return True
+    # Legacy iptables state match; same idea as ct state established,related.
+    if re.search(r"(?i)-m\s+state\b", lowered) and re.search(
+        r"(?i)\b(related|established)\b", lowered
+    ):
+        return True
+    return False
+
+
 def parse_iptables(text: str) -> dict:
     policy = re.search(r"(?m)^-P INPUT (ACCEPT|DROP|REJECT)\b", text or "")
     tcp, udp = set(), set()
@@ -128,7 +157,7 @@ def parse_iptables(text: str) -> dict:
             numbers = [int(item) for item in match.group(1).split(",") if item]
             (tcp if proto == "tcp" else udp).update(numbers)
             continue
-        if any(token in line for token in ("-i lo", "--ctstate", "-m conntrack", "-p icmp", "--icmp-type")):
+        if _iptables_benign_accept(line):
             continue
         wide.append(line)
     name = policy.group(1).lower() if policy else "accept"
@@ -175,16 +204,20 @@ def _port_checks(label, tcp, udp, allowed_tcp, allowed_udp, wide) -> list[dict]:
 def host_audit_firewall_checks(observed, services, allowed_tcp, allowed_udp):
     observed = observed or {}
     services = services or {}
+    enabled = observed.get("persistence_enabled") or {}
     ufw = parse_ufw(observed.get("ufw_text") or "")
     nft = parse_nft(observed.get("nft_text") or "")
     iptables = parse_iptables(observed.get("iptables_text") or "")
     firewalld_active = _as_bool(observed.get("firewalld_active"))
 
+    # iptables-nft всегда светит правила и в `nft list ruleset`. Если оператор
+    # ведёт политику через iptables -S / iptables-save, оцениваем её, а не
+    # трансляцию nft (иначе ложный fail default-deny и «nftables не enabled»).
     if ufw["active"]:
         backend = "ufw"
         deny = ufw["deny"]
         ports = _port_checks("ufw", ufw["tcp"], ufw["udp"], allowed_tcp, allowed_udp, ufw["wide"])
-        persistent = _enabled(services, "ufw")
+        persistent = _enabled(services, "ufw", enabled)
         persistent_evidence = "сервис ufw включён" if persistent else "ufw активен, но не enabled и не переживёт перезагрузку"
     elif firewalld_active:
         backend = "firewalld"
@@ -206,27 +239,35 @@ def host_audit_firewall_checks(observed, services, allowed_tcp, allowed_udp):
             (tcp if match.group(2) == "tcp" else udp).add(int(match.group(1)))
         wide = [f"неизвестный сервис или порт: {', '.join(unknown)}"] if unknown else []
         ports = _port_checks("firewalld", tcp, udp, allowed_tcp, allowed_udp, wide)
-        persistent = _enabled(services, "firewalld")
+        persistent = _enabled(services, "firewalld", enabled)
         persistent_evidence = (
             "сервис firewalld включён" if persistent else "firewalld запущен, но не enabled"
-        )
-    elif nft["present"]:
-        backend = "nftables"
-        deny = nft["deny"]
-        ports = _port_checks("nftables", nft["tcp"], nft["udp"], allowed_tcp, allowed_udp, nft["wide"])
-        persistent = _enabled(services, "nftables")
-        persistent_evidence = (
-            "сервис nftables включён" if persistent else "правила nft загружены, но сервис nftables не enabled"
         )
     elif iptables["present"]:
         backend = "iptables"
         deny = iptables["deny"]
         ports = _port_checks("iptables", iptables["tcp"], iptables["udp"], allowed_tcp, allowed_udp, iptables["wide"])
-        persistent = _enabled(services, "netfilter-persistent") or _enabled(services, "iptables")
+        persistent = (
+            _enabled(services, "netfilter-persistent", enabled)
+            or _enabled(services, "iptables-persistent", enabled)
+            or _enabled(services, "iptables", enabled)
+        )
         persistent_evidence = (
-            "persistence для iptables включена"
+            "persistence для iptables включена (netfilter-persistent/iptables)"
             if persistent
-            else "политика iptables есть, но сервис сохранения правил не включён"
+            else (
+                "политика iptables есть, но systemctl is-enabled не показывает "
+                "netfilter-persistent/iptables как enabled "
+                f"(сейчас: {enabled.get('netfilter-persistent.service') or enabled.get('netfilter-persistent') or 'нет'})"
+            )
+        )
+    elif nft["present"]:
+        backend = "nftables"
+        deny = nft["deny"]
+        ports = _port_checks("nftables", nft["tcp"], nft["udp"], allowed_tcp, allowed_udp, nft["wide"])
+        persistent = _enabled(services, "nftables", enabled)
+        persistent_evidence = (
+            "сервис nftables включён" if persistent else "правила nft загружены, но сервис nftables не enabled"
         )
     else:
         return [

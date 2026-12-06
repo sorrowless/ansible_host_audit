@@ -73,8 +73,11 @@
   vars:
     host_audit_one: "{{ checks | host_audit_control('SUD-01', title, 'high', requirement, remediation) }}"
     checks: "{{ (host_audit_sudo_files | default([])) | host_audit_sudo_checks(host_audit_sudo_modes | default({})) }}"
-    title: "sudo: нет полного NOPASSWD и лишних прав на все команды"
-    requirement: Кроме root, никто не получает ALL и никто не получает NOPASSWD:ALL.
+    title: "sudo: нет NOPASSWD: ALL"
+    requirement: >-
+      Кроме root, никто не получает NOPASSWD: ALL. Полный ALL с паролем для
+      админ-группы допустим при персональном доступе и ревью членства.
     remediation: >-
-      Оставьте root ALL=(ALL) ALL. Остальным перечислите конкретные команды.
-      Удалите правила вида %sudo ALL=(ALL) ALL и любые NOPASSWD: ALL.
+      Удалите любые NOPASSWD: ALL. Правило root ALL=(ALL) ALL допустимо.
+      Если нужен полный sudo админам — оставляйте PASSWD: ALL на именной
+      группе с минимальным составом и регулярным ревью, без shared-аккаунта.

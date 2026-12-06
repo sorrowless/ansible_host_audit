@@ -142,13 +142,14 @@ def host_audit_sudo_checks(files, modes):
                 "evidence": "правил NOPASSWD: ALL нет",
             }
         )
+    # PASSWD: ALL для админ-группы — pass. Least privilege закрывается составом
+    # группы и ревью членства; жёсткий запрет этого контроля — только NOPASSWD: ALL.
     if broad:
         checks.append(
             {
                 "name": "command_all",
-                "status": "fail",
-                "severity": "medium",
-                "evidence": "правила на все команды: " + _fmt(broad),
+                "status": "pass",
+                "evidence": "полный ALL с паролем допустим: " + _fmt(broad),
             }
         )
     else:
@@ -156,7 +157,7 @@ def host_audit_sudo_checks(files, modes):
             {
                 "name": "command_all",
                 "status": "pass",
-                "evidence": "нет правил, которые выдают ALL не-root пользователям",
+                "evidence": "нет правил NOPASSWD: ALL; полный ALL с паролем для не-root не найден",
             }
         )
 

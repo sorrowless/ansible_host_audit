@@ -72,14 +72,14 @@
 
 Читаются `/etc/sudoers`, `/etc/sudoers.d` и пути из `#include` / `#includedir`.
 
-- `NOPASSWD: ALL` у кого угодно, кроме правила только для `root`, — `critical`.
-- Выдача всех команд с запросом пароля (`%sudo ALL=(ALL) ALL` и похожие) — `medium`, статус контроля при этом всё равно `fail`.
+- `NOPASSWD: ALL` у кого угодно, кроме правила только для `root`, — `critical` и `fail`.
+- Выдача всех команд с запросом пароля (`%sudo ALL=(ALL) PASSWD: ALL` и похожие) — `pass`. Least privilege здесь закрывается составом группы, ревью членства и персональными учётками.
 - Конкретная команда, в том числе с `NOPASSWD`, не нарушает этот контроль.
 - Режим файла шире `0440` — нарушение.
 
 Правило `root ALL=(ALL) ALL` допустимо. Алиас команд раскрывается на один уровень: `Cmnd_Alias EVERYTHING = ALL` и затем `NOPASSWD: EVERYTHING` будет найдено.
 
-Исправление: удалить широкие правила и оставить перечень команд. Пример: `auditor ALL=(root) /usr/bin/systemctl status ssh`.
+Исправление: удалить `NOPASSWD: ALL`.
 
 ## HRN-01. Параметры ядра
 
@@ -107,8 +107,8 @@
 | `PASS_MIN_DAYS` | не меньше 1 |
 | `PASS_WARN_AGE` | не меньше 7 |
 | `ENCRYPT_METHOD` | `SHA512` или `yescrypt` |
-| `pwquality` `minlen` | не меньше 14 |
-| сложность | `minclass` не меньше 4 или все `*credit` не больше `-1` |
+| `pwquality` `minlen` | не меньше 14; берётся из `/etc/security/pwquality.conf` или из опций `pam_pwquality.so` в PAM |
+| сложность | `minclass` не меньше 4 или все `*credit` не больше `-1`; те же источники, что и у `minlen` |
 | PAM | есть `pam_pwquality.so` |
 | история | `remember` не меньше 5 |
 | блокировка | `pam_faillock.so` или `pam_tally2.so`, `deny` от 1 до 5, `unlock_time` 0 или не меньше 900 |
@@ -127,14 +127,14 @@ RHEL и совместимые: установлен `dnf-automatic`, тайме
 
 ## FW-01. Firewall
 
-Берётся первый подходящий слой: активный ufw, затем запущенный firewalld, затем nftables с цепочкой `hook input`, затем `iptables -S`, если есть политика `INPUT`.
+Берётся первый подходящий слой: активный ufw, затем запущенный firewalld, затем `iptables -S` с политикой `INPUT`, затем nftables с цепочкой `hook input`. Порядок важен: на современных дистрибутивах iptables сидит поверх nf_tables, и `nft list ruleset` показывает ту же политику в другом синтаксисе — роль оценивает iptables, если он есть.
 
 Успех:
 
 - политика входа — deny/reject/drop, а не accept; у firewalld цель `default` тоже считается default-deny;
-- принятые TCP/UDP-порты являются подмножеством `host_audit_allowed_tcp_ports` и `host_audit_allowed_udp_ports` (по умолчанию только TCP 22);
-- нет правила ACCEPT без порта, кроме loopback, established/related и ICMP;
-- сервис ufw, firewalld или nftables включён и переживёт перезагрузку. Для голого iptables отсутствие persistence — `warn`.
+- принятые TCP/UDP **destination**-порты являются подмножеством `host_audit_allowed_tcp_ports` и `host_audit_allowed_udp_ports` (по умолчанию только TCP 22). Ограничение по source IP не освобождает порт от allowlist: если открыт 909 хоть для одного адреса, 909 должен быть в переменной;
+- нет правила ACCEPT без destination-порта, кроме loopback, established/related и ICMP. `ACCEPT` со всего хоста/подсети или только по `--sport` — нарушение;
+- сервис ufw, firewalld или nftables включён на boot (`systemctl is-enabled`). Для iptables нужен `netfilter-persistent` / `iptables-persistent` / `iptables`; `active (exited)` в `systemctl` без `is-enabled=enabled` недостаточно. Отсутствие persistence у iptables — `warn`.
 
 Незнакомый сервис firewalld не сопоставляется с портом молча и считается лишним открытием. `dhcpv6-client` портом не считается.
 

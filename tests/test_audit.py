@@ -227,6 +227,107 @@ class PolicyTests(unittest.TestCase):
         includes = SUDO.sudo_includes(text)
         self.assertEqual(includes[0]["path"], "/etc/sudoers.d")
 
+    def test_sudo_passwd_all_is_pass(self):
+        checks = SUDO.host_audit_sudo_checks(
+            [
+                {
+                    "path": "/etc/sudoers.d/10-sudo",
+                    "content": "%sudo ALL=(ALL) PASSWD: ALL\n",
+                }
+            ],
+            {"/etc/sudoers.d/10-sudo": "0440"},
+        )
+        by_name = {item["name"]: item for item in checks}
+        self.assertEqual(by_name["nopasswd_all"]["status"], "pass")
+        self.assertEqual(by_name["command_all"]["status"], "pass")
+        self.assertEqual(by_name["mode"]["status"], "pass")
+        control = REPORT.host_audit_control(
+            checks,
+            "SUD-01",
+            "sudo",
+            "high",
+            "req",
+            "fix",
+        )
+        self.assertEqual(control["status"], "pass")
+        self.assertFalse(REPORT.host_audit_should_fail({"controls": [control]}, "high"))
+
+    def test_iptables_preferred_over_nft_translation(self):
+        iptables = "\n".join(
+            [
+                "-P INPUT DROP",
+                "-P FORWARD ACCEPT",
+                "-P OUTPUT ACCEPT",
+                "-A INPUT -i lo -j ACCEPT",
+                "-A INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT",
+                "-A INPUT -p icmp -j ACCEPT",
+                "-A INPUT -p tcp -m tcp --dport 443 -j ACCEPT",
+                "-A INPUT -p udp -m udp --dport 443 -j ACCEPT",
+            ]
+        )
+        # Typical iptables-nft noise: policy accept on helper chains.
+        nft = """
+        table ip filter {
+            chain INPUT {
+                type filter hook input priority filter - 10; policy accept;
+                iifname "lo" accept
+                tcp dport 443 accept
+            }
+        }
+        """
+        checks = FIREWALL.host_audit_firewall_checks(
+            {
+                "ufw_text": "Status: inactive\n",
+                "nft_text": nft,
+                "iptables_text": iptables,
+                "firewalld_active": False,
+                # service_facts often misses oneshot; is-enabled is authoritative.
+                "persistence_enabled": {"netfilter-persistent.service": "enabled"},
+            },
+            {"netfilter-persistent.service": {"status": "unknown", "state": "active"}},
+            [80, 443],
+            [443],
+        )
+        by_name = {item["name"]: item for item in checks}
+        self.assertEqual(by_name["backend"]["evidence"], "используется iptables")
+        self.assertEqual(by_name["default_deny"]["status"], "pass")
+        self.assertEqual(by_name["ports"]["status"], "pass")
+        self.assertEqual(by_name["persistent"]["status"], "pass")
+
+    def test_iptables_flags_wide_and_extra_ports(self):
+        iptables = "\n".join(
+            [
+                "-P INPUT DROP",
+                "-A INPUT -i lo -j ACCEPT",
+                "-A INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT",
+                "-A INPUT -p udp -m udp --sport 123 -j ACCEPT",
+                "-A INPUT -p tcp -m tcp --dport 443 -j ACCEPT",
+                "-A INPUT -s 77.91.127.118/32 -j ACCEPT",
+                "-A INPUT -s 78.132.138.48/32 -p tcp -m multiport --dports 909 -j ACCEPT",
+                "-A INPUT -s 192.168.1.0/24 -p tcp -j ACCEPT",
+            ]
+        )
+        parsed = FIREWALL.parse_iptables(iptables)
+        self.assertTrue(parsed["deny"])
+        self.assertEqual(parsed["tcp"], {443, 909})
+        self.assertTrue(any("--sport 123" in item for item in parsed["wide"]))
+        self.assertTrue(any("77.91.127.118" in item for item in parsed["wide"]))
+        self.assertTrue(any("192.168.1.0/24" in item for item in parsed["wide"]))
+        checks = FIREWALL.host_audit_firewall_checks(
+            {
+                "ufw_text": "",
+                "nft_text": "",
+                "iptables_text": iptables,
+                "firewalld_active": False,
+            },
+            {},
+            [80, 443],
+            [443],
+        )
+        ports = [item for item in checks if item["name"] == "ports"][0]
+        self.assertEqual(ports["status"], "fail")
+        self.assertIn("909", ports["evidence"])
+
     def test_nft_default_deny_allows_only_ssh(self):
         ruleset = """
         table inet filter {
@@ -299,6 +400,47 @@ class PolicyTests(unittest.TestCase):
             [],
         )
         self.assertTrue(all(item["status"] == "pass" for item in checks), checks)
+
+    def test_pwquality_options_from_pam_line(self):
+        # Debian/Ubuntu often leave pwquality.conf commented and set minlen on the PAM line.
+        files = {
+            "/etc/login.defs": "PASS_MAX_DAYS 365\nPASS_MIN_DAYS 1\nPASS_WARN_AGE 7\nENCRYPT_METHOD SHA512\n",
+            "/etc/security/pwquality.conf": "# minlen = 8\n# minclass = 0\n",
+            "/etc/security/faillock.conf": "deny = 5\nunlock_time = 900\n",
+            "/etc/default/useradd": "INACTIVE=30\n",
+            "/etc/pam.d/common-password": (
+                "password requisite pam_pwquality.so retry=3 minlen=14 "
+                "dcredit=-1 ucredit=-1 lcredit=-1 ocredit=-1\n"
+                "password required pam_pwhistory.so remember=5 use_authtok\n"
+            ),
+            "/etc/pam.d/common-auth": "auth required pam_faillock.so preauth deny=5 unlock_time=900\n",
+        }
+        checks = BASELINE.host_audit_password_checks(
+            files,
+            {
+                "pass_max_days": 365,
+                "pass_min_days": 1,
+                "pass_warn_age": 7,
+                "minlen": 14,
+                "minclass": 4,
+                "remember": 5,
+                "fail_deny": 5,
+                "unlock_time": 900,
+                "inactive_days": 30,
+            },
+            [],
+        )
+        by_name = {item["name"]: item for item in checks}
+        self.assertEqual(by_name["minlen"]["status"], "pass", by_name["minlen"])
+        self.assertEqual(by_name["complexity"]["status"], "pass", by_name["complexity"])
+        self.assertIn("14", by_name["minlen"]["evidence"])
+
+    def test_pam_pwquality_overrides_conf(self):
+        merged = BASELINE.effective_pwquality("minlen = 8\nminclass = 2\n", "password requisite pam_pwquality.so minlen=14 minclass=4\n")
+        self.assertEqual(merged["minlen"], "14")
+        self.assertEqual(merged["minclass"], "4")
+
+    def test_password_policy_surface_accounts(self):
         accounts = BASELINE.host_audit_accounts("root:0:/bin/bash\ndemo:1000:/bin/bash\ngames:5:/usr/sbin/nologin\n", "root:set\ndemo:set\ngames:locked\n")
         surface = BASELINE.host_audit_surface_checks(
             ["telnet"],
